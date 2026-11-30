@@ -1,7 +1,7 @@
 blueprint:
   name: IKEA Bilresa Single Button Dimmer (A1)
   description: |
-    Version A1
+    Version A2
 
     Use ONE button of an IKEA Bilresa remote as a full light dimmer.
     Adapted from Kaito-Mez's "IKEA Bilresa Dual Button Light Dimmer Remote":
