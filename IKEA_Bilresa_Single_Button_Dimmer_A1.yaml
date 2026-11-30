@@ -1,0 +1,273 @@
+blueprint:
+  name: IKEA Bilresa Single Button Dimmer (A1)
+  description: |
+    Version A1
+
+    Use ONE button of an IKEA Bilresa remote as a full light dimmer.
+    Adapted from Kaito-Mez's "IKEA Bilresa Dual Button Light Dimmer Remote":
+    https://github.com/Kaito-Mez/HA-Blueprints/blob/main/IKEA/IKEA_Bilresa_Dual_Button.yaml
+
+    **Single press:** toggles the light on/off (the light comes back at its previous brightness).
+    **Press and hold:** smoothly ramps brightness. Each new hold goes the opposite way to the last one.
+      - If the light is off, a hold always turns it on at minimum and ramps UP.
+      - If the light is already at (or very near) full brightness, a hold always ramps DOWN.
+      - If the light is already at (or very near) the minimum brightness, a hold always ramps UP.
+    **Double press:** optional custom action.
+
+    **Required helper:** a blueprint cannot remember anything between runs, so you need a Toggle
+    helper (input_boolean) to store the last dimming direction. Create one per light/button
+    (e.g. "Lounge dimmer direction") and select it below. On = last hold went up.
+
+    *Fields marked with * require the light to support transitions to work as expected.
+
+    ---
+    **Version history**
+    - A1: First version. Single button: press = toggle, hold = alternating up/down ramp with
+      direction stored in a Toggle helper, auto-reverse at the brightness limits, minimum
+      brightness option, optional double-press custom action.
+  domain: automation
+  input:
+    remote_button:
+      name: Bilresa Remote - button event entity
+      description: The event entity for the one button you want to use (either the up or the down button).
+      selector:
+        entity:
+          domain: event
+    light_entity:
+      name: Light Entity to Control
+      description: Create a Light Group Helper to control more than one light.
+      selector:
+        entity:
+          domain: light
+    direction_helper:
+      name: Direction memory (Toggle helper)
+      description: >
+        An input_boolean used to remember which way the last hold went.
+        Create it under Settings > Devices & services > Helpers > Create helper > Toggle.
+        Use a separate helper for each copy of this automation.
+      selector:
+        entity:
+          domain: input_boolean
+    press_and_hold_mode:
+      name: Press and Hold Behaviour
+      default: brightness
+      selector:
+        select:
+          options:
+            - label: Brightness Dimmer* (alternating up/down)
+              value: brightness
+            - label: Custom Action (Configuration Below Required)
+              value: custom
+            - label: None
+              value: none
+    dimmer_options:
+      name: Brightness Dimmer Options
+      collapsed: true
+      input:
+        brightness_dimming_speed:
+          name: Dimming Speed*
+          description: How fast the brightness should change (Default 100% = about 3 s from min to max)
+          default: 100
+          selector:
+            number:
+              min: 50
+              max: 200
+              step: 1
+              unit_of_measurement: "%"
+        min_brightness_pct:
+          name: Minimum Brightness
+          description: >
+            Holding to dim down stops here instead of turning the light off.
+            Also the level the light starts at when you hold while it is off. (Default 1%)
+          default: 1
+          selector:
+            number:
+              min: 1
+              max: 50
+              step: 1
+              unit_of_measurement: "%"
+    advanced_dimming_options:
+      name: Advanced Dimmer Options
+      description: |
+        Leave these as default unless you notice the brightness rubberbanding when you release the button.
+        This is caused by delays in the light reporting its brightness back to Home Assistant.
+      collapsed: true
+      input:
+        latency_compensation_offset:
+          name: Brightness Extrapolation Offset
+          description: |
+            Fine tune the brightness extrapolation. (Default 0.06s)
+            Increase slightly if it rubberbands back when you release the button.
+            Lower slightly if the light overshoots when you release the button.
+          default: 0.06
+          selector:
+            number:
+              min: -0.2
+              max: 0.2
+              step: 0.005
+              unit_of_measurement: s
+        release_transition:
+          name: Release Transition Interval*
+          description: |
+            Smoothness of the transition to the final brightness when you release the button. (Default 0.2s)
+            Set to 0 for no transition.
+          default: 0.2
+          selector:
+            number:
+              min: 0
+              max: 1.5
+              step: 0.05
+              unit_of_measurement: s
+    custom_actions:
+      name: Custom Actions
+      collapsed: true
+      input:
+        hold_action:
+          name: Custom Hold Action
+          description: Only used when Press and Hold Behaviour is set to Custom Action.
+          default: []
+          selector:
+            action: {}
+        double_click_action:
+          name: Double Press Action (optional)
+          description: Runs on a double press. Leave empty to do nothing.
+          default: []
+          selector:
+            action: {}
+
+variables:
+  light_entity: !input light_entity
+  direction_helper: !input direction_helper
+  press_and_hold_mode: !input press_and_hold_mode
+  brightness_dimming_speed: !input brightness_dimming_speed
+  min_brightness_pct: !input min_brightness_pct
+  release_transition: !input release_transition
+  latency_compensation_offset: !input latency_compensation_offset
+
+  base_ramp_time: 3 # Seconds to go from 0 to 255 brightness at 100% dimming speed
+  scaled_ramp_time: "{{ base_ramp_time / (brightness_dimming_speed / 100) }}"
+  min_brightness: "{{ [ (min_brightness_pct * 2.55) | round(0) | int, 1 ] | max }}"
+  max_brightness: 255
+  # How close (in 0-255 units) to a limit counts as "at the limit" for auto-reversing
+  limit_margin: 3
+
+# One trigger for every event from the button; the event type is checked below.
+# (Using a single trigger avoids two triggers racing each other in "single" mode.)
+triggers:
+  - trigger: state
+    entity_id: !input remote_button
+    not_from: unavailable
+    not_to: unavailable
+
+mode: single # While a hold is running, the release event is caught by wait_for_trigger below.
+max_exceeded: silent
+
+actions:
+  - variables:
+      event_type: "{{ trigger.to_state.attributes.event_type | default('') }}"
+  - choose:
+      # ---------- Single press: toggle ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ event_type == 'multi_press_1' }}"
+        sequence:
+          - action: light.toggle
+            target:
+              entity_id: !input light_entity
+
+      # ---------- Double press: optional custom action ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ event_type == 'multi_press_2' }}"
+        sequence: !input double_click_action
+
+      # ---------- Hold: alternating brightness ramp ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ event_type == 'long_press' and press_and_hold_mode == 'brightness' }}"
+        sequence:
+          - variables:
+              was_off: "{{ not is_state(light_entity, 'on') }}"
+              current_brightness: "{{ 0 if was_off else (state_attr(light_entity, 'brightness') | int(0)) }}"
+              last_dir_up: "{{ is_state(direction_helper, 'on') }}"
+              # Up if: light is off, or at the bottom, or (not at the top and last hold went down)
+              dim_up: >-
+                {{ was_off
+                   or current_brightness <= (min_brightness + limit_margin)
+                   or (current_brightness < (max_brightness - limit_margin) and not last_dir_up) }}
+              hold_start_brightness: "{{ min_brightness if was_off else current_brightness }}"
+
+          # Remember the direction straight away, so the next hold goes the other way
+          - if:
+              - condition: template
+                value_template: "{{ dim_up | bool }}"
+            then:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: !input direction_helper
+            else:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: !input direction_helper
+
+          # If the light was off, switch it on at the minimum level first
+          - if:
+              - condition: template
+                value_template: "{{ was_off | bool }}"
+            then:
+              - action: light.turn_on
+                target:
+                  entity_id: !input light_entity
+                data:
+                  brightness: "{{ min_brightness }}"
+
+          - variables:
+              hold_start_time: "{{ as_timestamp(now()) - latency_compensation_offset }}"
+
+          # Start one long transition towards the limit; it gets interrupted on release
+          - if:
+              - condition: template
+                value_template: "{{ dim_up | bool }}"
+            then:
+              - action: light.turn_on
+                target:
+                  entity_id: !input light_entity
+                data:
+                  brightness: "{{ max_brightness }}"
+                  transition: "{{ ((max_brightness - hold_start_brightness) / 255) * scaled_ramp_time }}"
+            else:
+              - action: light.turn_on
+                target:
+                  entity_id: !input light_entity
+                data:
+                  brightness: "{{ min_brightness }}"
+                  transition: "{{ ((hold_start_brightness - min_brightness) / 255) * scaled_ramp_time }}"
+
+          - wait_for_trigger:
+              - trigger: state
+                entity_id: !input remote_button
+                attribute: event_type
+                to: long_release
+            timeout: 30
+
+          # Work out where the light got to while the button was held, and stop it there
+          - variables:
+              ramp_delta: "{{ 255 / scaled_ramp_time * (as_timestamp(now()) - hold_start_time) }}"
+              release_brightness: >-
+                {% if dim_up | bool %}
+                  {{ [hold_start_brightness + ramp_delta, max_brightness] | min | round(0) | int }}
+                {% else %}
+                  {{ [hold_start_brightness - ramp_delta, min_brightness] | max | round(0) | int }}
+                {% endif %}
+          - action: light.turn_on
+            target:
+              entity_id: !input light_entity
+            data:
+              brightness: "{{ release_brightness | int }}"
+              transition: "{{ release_transition }}"
+
+      # ---------- Hold: custom action ----------
+      - conditions:
+          - condition: template
+            value_template: "{{ event_type == 'long_press' and press_and_hold_mode == 'custom' }}"
+        sequence: !input hold_action
